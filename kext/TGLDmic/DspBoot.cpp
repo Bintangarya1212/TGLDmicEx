@@ -309,17 +309,19 @@ bool TGLDmic::bootDsp() {
     size_t fwBytes = fwTotalSize - skip;
     LOG("boot: %s, %u bytes total, payload %zu bytes after %zu-byte ext manifest", fwName, fwTotalSize, fwBytes, skip);
 
-    // Spare output stream: highest output descriptor not currently running (AppleHDA starts from
-    // output 0, so the last one is normally free). Choosing a non-running one matters when the DSP is
-    // booted on demand while the user is already playing audio.
-    uint32_t outIdx = numOut ? numOut - 1 : 0;
-    for (uint32_t i = numOut; i-- > 0;) {
-        if (!(r32(sdOffset(numIn + i)) & HDA::SD_CTL_RUN)) { outIdx = i; break; }
-    }
-    uint32_t idx = numIn + outIdx, tag = outIdx + 1;
-    if ((r32(sdOffset(idx)) & HDA::SD_CTL_RUN) && !(r32(ppOffset + HDA::PP_PPCTL) & (1u << idx))) {
-        fail("no spare output stream (all in use by the HDA driver)", idx); return false;
-    }
+    // AppleHDA can pause playback with a programmed BDL and RUN clear.
+    // Resetting that descriptor would discard the buffer it expects to resume.
+    auto available = [&](uint32_t i) {
+        uint32_t sd = sdOffset(i);
+        return !(everRunning & (1u << i)) &&
+               !(r32(ppOffset + HDA::PP_PPCTL) & (1u << i)) &&
+               !(r32(sd) & (HDA::SD_CTL_RUN | HDA::SD_CTL_SRST | SD_TAG_MASK)) &&
+               !r32(sd + HDA::SD_BDPL) && !r32(sd + HDA::SD_BDPU);
+    };
+    uint32_t outIdx = numOut;
+    while (outIdx && !available(numIn + outIdx - 1)) --outIdx;
+    if (!outIdx) { fail("no unused output descriptor", numOut); return false; }
+    uint32_t idx = numIn + outIdx - 1, tag = outIdx;
 
     if (!clBuf.virt || clBuf.size < fwBytes) {
         clBuf.release();
@@ -354,8 +356,11 @@ bool TGLDmic::bootDsp() {
     setNoSnoop(true);
     gating(false);
     bool ok = false;
+    bool loaderClaimed = false;
     uint32_t v = 0;
     do {
+        if (!available(idx)) { fail("output descriptor changed before boot", idx); break; }
+        loaderClaimed = true;
         if (!prepareLoaderStream(idx, tag, fwBytes)) break;
         // cl_dsp_init step 1..4
         if (!corePowerUp()) break;
@@ -417,7 +422,7 @@ bool TGLDmic::bootDsp() {
         ok = true;
     } while (false);
 
-    releaseLoaderStream(idx);
+    if (loaderClaimed) releaseLoaderStream(idx);
     // Retain clBuf and bdlBuf across boots to prevent runtime DMA allocation
     // failures due to physical memory fragmentation. Freed in TGLDmic::stop().
     if (ok) {

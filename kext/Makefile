@@ -4,6 +4,7 @@ SDK     ?= $(CURDIR)/../MacKernelSDK
 FW_TGL   = ../firmware/intel/sof-tgl.ri
 FW_CML   = ../firmware/intel/sof-cml.ri
 LILU     = ../Lilu.kext/Contents/Resources
+VERSION  := $(shell /usr/libexec/PlistBuddy -c "Print :CFBundleVersion" TGLDmic/Info.plist)
 OBJS     = build/TGLDmic.o build/DspBoot.o build/Capture.o build/Inject.o build/TGLDmicLilu.o \
            build/plugin_start.o build/Firmware.o build/kmod_info.o
 OUT      = build/TGLDmic.kext
@@ -11,7 +12,7 @@ ARCH     = -arch x86_64 -mmacosx-version-min=10.15
 CXXFLAGS = $(ARCH) -std=gnu++17 -O2 -Wall -Wno-unused-private-field -Wno-unused-parameter \
            -nostdinc -isystem $(SDK)/Headers -mkernel -fapple-kext -fno-rtti -fno-exceptions \
            -fno-builtin -fno-common -DKERNEL -DKERNEL_PRIVATE -DDRIVER_PRIVATE -DAPPLE -DNeXT -ITGLDmic \
-           -I$(LILU) -DPRODUCT_NAME=TGLDmic -DMODULE_VERSION=0.6.4 -DLILU_CUSTOM_IOKIT_INIT=1 -DLILU_CUSTOM_KMOD_INIT=1 \
+           -I$(LILU) -DPRODUCT_NAME=TGLDmic -DMODULE_VERSION=$(VERSION) -DLILU_CUSTOM_IOKIT_INIT=1 -DLILU_CUSTOM_KMOD_INIT=1 \
            -Wno-deprecated-declarations
 CFLAGS   = $(ARCH) -std=gnu11 -O2 -nostdinc -isystem $(SDK)/Headers -mkernel -fno-builtin -fno-common -DKERNEL
 CCKEXT   = $(shell clang -print-resource-dir)/lib/darwin/libclang_rt.cc_kext.a
@@ -31,7 +32,7 @@ build/Firmware.o: build/Firmware.c
 build/kmod_info.o: TGLDmic/kmod_info.c
 	@mkdir -p build
 	clang $(CFLAGS) -c $< -o $@
-build/plugin_start.o: $(LILU)/Library/plugin_start.cpp
+build/plugin_start.o: $(LILU)/Library/plugin_start.cpp TGLDmic/Info.plist
 	@mkdir -p build
 	clang++ $(CXXFLAGS) -c $< -o $@
 

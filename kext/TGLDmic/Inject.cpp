@@ -254,12 +254,12 @@ bool TGLDmic::hookFillClient(void *destBuf, uint32_t firstSampleFrame, uint32_t 
     if (!ours) return false;
 
     const IOAudioStreamFormat *fmt = static_cast<const IOAudioStreamFormat *>(streamFormat);
-    uint32_t ch = fmt ? fmt->fNumChannels : 2;
-    if (!ch || ch > 8) ch = 2;
-    // Mixable streams get a Float32 client buffer; non-mixable ones use the native 32-bit slot.
-    bool toFloat = fmt ? (fmt->fIsMixable != 0) : true;
+    if (!fmt || !fmt->fNumChannels || fmt->fNumChannels > 8 ||
+        (!fmt->fIsMixable && fmt->fBitWidth != 32) || numSampleFrames > injectRingFrames)
+        return false;  // let AppleHDA handle layouts this converter cannot fill
+    uint32_t ch = fmt->fNumChannels;
+    bool toFloat = fmt->fIsMixable != 0;
 
-    if (numSampleFrames > injectRingFrames) numSampleFrames = injectRingFrames;
     __sync_add_and_fetch(&hookInFlight, 1);
     uint32_t sd = sdOffset(injectIdx);
     uint32_t ctl = r32(sd);
@@ -360,10 +360,24 @@ bool TGLDmic::hookFillClient(void *destBuf, uint32_t firstSampleFrame, uint32_t 
 // Called from the main (slow) timer every ~100 ms while the injector is enabled.
 bool TGLDmic::injectorWatch() {
     if (!ready || !ppOffset || !memoryDecoded() || !inD0()) return false;
+    if (imicEngine && imicEngine->isInactive()) {
+        if (injecting) injectorStop("input engine replaced");
+        releaseImicStreams();
+        imicTag = 0;
+        imicSearchTick = 0;
+        injectNextTry = 0;
+    }
     if (injecting) {
         uint32_t sd = sdOffset(injectIdx);
         uint32_t ctl = r32(sd);
         if (ctl == 0xFFFFFFFF || !(ctl & SD_CTL_RUN)) { injectorStop("engine stopped (watch)"); return injecting; }
+        if (((ctl >> HDA::SD_CTL_TAG_SHIFT) & 0xF) != injectTag ||
+            r16(sd + HDA::SD_FMT) != injectFmt || r32(sd + HDA::SD_CBL) != injectRingBytes) {
+            injectorStop("input descriptor reconfigured");
+            injectNextTry = 0;
+            findImicTag();
+            return false;
+        }
         // The hook has no timer tick of its own: check the DSP here (~2 s) and stop reading a dead
         // ring.
         if (hookInstalled && (samples % 10) == 0 && !dspAlive(false)) {
